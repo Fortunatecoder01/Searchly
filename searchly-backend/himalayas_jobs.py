@@ -184,7 +184,7 @@ def get_himalayas_jobs(search=""):
 
     try:
         # Pages 1 through 9
-        for page in range(1, 10):
+        for page in range(1, 40):
             params = {
                 "page": page,
                 "sort": "recent",

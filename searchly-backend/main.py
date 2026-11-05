@@ -78,7 +78,7 @@ def fetch_remotive_jobs():
 
     try:
         request = Request(
-            "https://remotive.com/api/remote-jobs?limit=200",
+            "https://remotive.com/api/remote-jobs?limit=600",
             headers={
                 "User-Agent": "Searchly-Capstone/1.0",
                 "Accept": "application/json"
@@ -139,7 +139,7 @@ def normalize_remotive_job(job):
 
 # Real jobs from both providers
 @app.get("/jobs/live")
-def get_live_jobs(search: str = "", limit: int = 200):
+def get_live_jobs(search: str = "", limit: int = 600):
     query = search.strip().lower()
     results = []
 
@@ -203,7 +203,7 @@ def get_live_jobs(search: str = "", limit: int = 200):
             detail="Job providers are temporarily unavailable"
         )
 
-    limit = max(1, min(limit, 200))
+    limit = max(1, min(limit, 600))
 
     return all_jobs[:limit]
 
@@ -226,7 +226,7 @@ def recommend_live_jobs(
             detail="Please enter at least one skill"
         )
 
-    jobs = get_live_jobs(search="", limit=200)
+    jobs = get_live_jobs(search="", limit=600)
 
     jobs_with_skills = [
         job for job in jobs
@@ -266,7 +266,7 @@ def recommend_live_jobs(
 def search_agent(profile: AgentSearchRequest):
     jobs = get_live_jobs(
         search="",
-        limit=200
+        limit=600
     )
 
     # Give AI more candidates than the final
@@ -318,7 +318,7 @@ def search_agent(profile: AgentSearchRequest):
 def search_agent(profile: AgentSearchRequest):
     jobs = get_live_jobs(
         search="",
-        limit=200
+        limit=600
     )
 
     recommendations = recommend_agent_jobs(
