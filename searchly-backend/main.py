@@ -3,29 +3,45 @@ import json
 import logging
 import re
 import time
-from resume_ai_routes import router as resume_ai_router
-from resume_builder import router as resume_builder_router
-from agent_ai import enhance_agent_jobs
+
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone, timedelta
 from urllib.request import Request, urlopen
 
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, HttpUrl
-from resume_routes import router as resume_router
 
 import database
+
+from resume_routes import router as resume_router
+from resume_ai_routes import router as resume_ai_router
+from resume_builder import router as resume_builder_router
 
 from skills import extract_skills
 from job_requirements import extract_requirements
 from jobmatcher import match_jobs
+
 from himalayas_jobs import get_himalayas_jobs
+from adzuna_jobs import get_adzuna_jobs
+
+from early_career import (
+    classify_job,
+    industry_for,
+    matches_level,
+    discovery_order,
+    graduate_priority
+)
 
 from agent_search import (
     AgentSearchRequest,
     recommend_agent_jobs
 )
 
+from agent_ai import enhance_agent_jobs
+
 
 app = FastAPI(title="Searchly API")
+
 app.include_router(resume_router)
 app.include_router(resume_ai_router)
 app.include_router(resume_builder_router)
@@ -40,34 +56,32 @@ remotive_cache = {
 }
 
 
-# Verify US location eligibility from Remotive
 def is_us_eligible_location(location):
+
     text = str(location or "").lower().strip()
     text = text.replace(".", "")
 
     if not text:
         return False
 
-    excluded = re.search(
+    if re.search(
         r"\b(?:excluding|except|outside|not available in)"
         r"\s+(?:the\s+)?(?:us|usa|united states)\b"
         r"|\bnon[- ]?us\b"
         r"|\b(?:us|usa)\s+excluded\b",
         text
-    )
-
-    if excluded:
+    ):
         return False
 
     return bool(re.search(
-        r"\b(us|usa|united states|worldwide|"
-        r"anywhere|global|north america)\b",
+        r"\b(us|usa|united states|worldwide|anywhere|global|north america)\b",
         text
     ))
 
 
-# Fetch Remotive jobs
+# Get Remotive jobs
 def fetch_remotive_jobs():
+
     now = time.time()
 
     if (
@@ -77,8 +91,9 @@ def fetch_remotive_jobs():
         return remotive_cache["jobs"]
 
     try:
+
         request = Request(
-            "https://remotive.com/api/remote-jobs?limit=600",
+            "https://remotive.com/api/remote-jobs?limit=200",
             headers={
                 "User-Agent": "Searchly-Capstone/1.0",
                 "Accept": "application/json"
@@ -89,26 +104,23 @@ def fetch_remotive_jobs():
             data = json.load(response)
 
         if not isinstance(data.get("jobs"), list):
-            raise ValueError(
-                "Invalid Remotive response"
-            )
+            raise ValueError("Invalid Remotive response")
 
         remotive_cache["jobs"] = data["jobs"]
-        remotive_cache["expires"] = (
-            time.time() + 21600
-        )
+        remotive_cache["expires"] = time.time() + 21600
 
     except Exception as error:
+
         logger.warning(
-            "Remotive unavailable: %s",
-            error
+            "Remotive error: %s",
+            type(error).__name__
         )
 
     return remotive_cache["jobs"]
 
 
-# Normalize Remotive jobs
 def normalize_remotive_job(job):
+
     job_id = job.get("id")
     url = job.get("url")
 
@@ -121,10 +133,7 @@ def normalize_remotive_job(job):
         "id": f"remotive-{job_id}",
         "title": job.get("title") or "Untitled job",
         "company": job.get("company_name") or "Unknown",
-        "location": (
-            job.get("candidate_required_location")
-            or "Remote"
-        ),
+        "location": job.get("candidate_required_location") or "Remote",
         "category": job.get("category") or "",
         "salary": job.get("salary") or "",
         "job_type": job.get("job_type") or "",
@@ -132,88 +141,425 @@ def normalize_remotive_job(job):
         "published": job.get("publication_date") or "",
         "url": url,
         "source": "Remotive",
+        "source_url": "https://remotive.com",
+        "work_mode": "Remote",
+        "description": description,
         "skills": extract_skills(description),
-        **extract_requirements(description)
+
+        **extract_requirements(description),
+
+        **classify_job(
+            job.get("title"),
+            description,
+            job_type=job.get("job_type")
+        )
     }
 
 
-# Real jobs from both providers
-@app.get("/jobs/live")
-def get_live_jobs(search: str = "", limit: int = 600):
+def get_remotive_jobs(search=""):
+
+    jobs = fetch_remotive_jobs()
+
+    if jobs is None:
+        return []
+
     query = search.strip().lower()
     results = []
 
-    remotive_jobs = fetch_remotive_jobs()
+    for job in jobs:
 
-    if remotive_jobs is not None:
-        for job in remotive_jobs:
-            location = job.get(
-                "candidate_required_location"
-            )
+        location = job.get("candidate_required_location")
 
-            if not is_us_eligible_location(location):
-                continue
+        if not is_us_eligible_location(location):
+            continue
 
-            searchable = " ".join([
-                str(job.get("title") or ""),
-                str(job.get("company_name") or ""),
-                str(job.get("category") or ""),
-                str(location or ""),
-                str(job.get("description") or "")
-            ]).lower()
+        text = " ".join([
+            str(job.get("title") or ""),
+            str(job.get("company_name") or ""),
+            str(job.get("category") or ""),
+            str(job.get("description") or "")
+        ]).lower()
 
-            if query and query not in searchable:
-                continue
+        if query and query not in text:
+            continue
 
-            normalized = normalize_remotive_job(job)
+        result = normalize_remotive_job(job)
 
-            if normalized:
-                results.append(normalized)
+        if result:
+            results.append(result)
+
+    return results
+
+
+# Search without relying on entry-level wording alone
+def search_terms(search, level):
+
+    search = search.strip()
+
+    if level in {"graduate", "early", "possible"}:
+
+        if not search:
+            return [
+                "entry level",
+                "graduate trainee"
+            ]
+
+        if re.search(
+            r"\b(entry[ -]level|junior|graduate|trainee)\b",
+            search,
+            re.I
+        ):
+            return [search]
+
+        return [
+            search,
+            f"entry level {search}"
+        ]
+
+    if level == "internship":
+
+        if "intern" in search.lower():
+            return [search]
+
+        return [
+            f"{search} internship".strip()
+        ]
+
+    if level == "experienced":
+
+        return [search or "senior"]
+
+    return [search or "jobs"]
+
+
+# Remove duplicate listings
+def remove_duplicates(jobs):
+
+    results = []
+    seen = set()
+    ids = set()
+
+    for job in jobs:
+
+        job_id = job.get("id")
+
+        if not job_id or job_id in ids:
+            continue
+
+        title = re.sub(
+            r"[\W_]+",
+            " ",
+            str(job.get("title") or "").lower()
+        ).strip()
+
+        key = (
+            title,
+            str(job.get("company") or "").strip().lower(),
+            str(job.get("location") or "").strip().lower()
+        )
+
+        if key in seen:
+            continue
+
+        ids.add(job_id)
+        seen.add(key)
+
+        results.append(job)
+
+    return results
+
+
+def normalize_type(job):
+
+    value = str(job.get("job_type") or "").lower()
+
+    value = value.replace("-", "_").replace(" ", "_")
+
+    if value in {"full_time", "fulltime"}:
+        return "full_time"
+
+    if value in {"part_time", "parttime"}:
+        return "part_time"
+
+    if value in {"contract", "contractor"}:
+        return "contract"
+
+    return value
+
+
+def matches_type(job, job_type):
+
+    if job_type == "all":
+        return True
+
+    if job_type == "contract":
+
+        contract = str(
+            job.get("contract_type") or ""
+        ).lower()
+
+        return (
+            normalize_type(job) == "contract"
+            or contract == "contract"
+        )
+
+    return normalize_type(job) == job_type
+
+
+def matches_date(job, days):
+
+    if days == 0:
+        return True
+
+    value = job.get("published")
+
+    if not value:
+        return False
 
     try:
-        himalayas_jobs = get_himalayas_jobs(search)
-    except Exception as error:
-        logger.warning(
-            "Himalayas unavailable: %s",
-            error
-        )
-        himalayas_jobs = []
 
-    # Merge jobs using source-specific IDs
-    combined = {
-        job["id"]: job
-        for job in results
+        posted = datetime.fromisoformat(
+            str(value).replace("Z", "+00:00")
+        )
+
+        if posted.tzinfo is None:
+            posted = posted.replace(tzinfo=timezone.utc)
+
+        cutoff = datetime.now(
+            timezone.utc
+        ) - timedelta(days=days)
+
+        return posted >= cutoff
+
+    except (ValueError, TypeError):
+        return False
+
+
+# Main job search
+@app.get("/jobs/live")
+def get_live_jobs(
+    search: str = "",
+    limit: int = 200,
+    career_level: str = "graduate",
+    order: str = "discovery",
+    location: str = "",
+    page: int = 1,
+    miles: int = 25,
+    salary_min: int = 0,
+    work_mode: str = "all",
+    days: int = 0,
+    job_type: str = "all"
+):
+
+    levels = {
+        "all", "graduate", "early", "possible",
+        "internship", "experienced", "unknown"
     }
 
-    for job in himalayas_jobs:
-        if job.get("id"):
-            combined.setdefault(job["id"], job)
-
-    all_jobs = sorted(
-        combined.values(),
-        key=lambda job: str(
-            job.get("published") or ""
-        )[:10],
-        reverse=True
-    )
-
-    if remotive_jobs is None and not himalayas_jobs:
+    if career_level not in levels:
         raise HTTPException(
-            status_code=502,
-            detail="Job providers are temporarily unavailable"
+            status_code=400,
+            detail="Invalid experience level"
         )
 
-    limit = max(1, min(limit, 600))
+    if order not in {"newest", "discovery"}:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid job order"
+        )
 
-    return all_jobs[:limit]
+    if miles not in {0, 5, 10, 25, 50, 100}:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid search distance"
+        )
+
+    if work_mode not in {
+        "all", "Remote", "Hybrid", "On-site"
+    }:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid work arrangement"
+        )
+
+    if job_type not in {
+        "all", "full_time", "part_time", "contract"
+    }:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid employment type"
+        )
+
+    if salary_min < 0 or days < 0:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid salary or posting date"
+        )
+
+    search = search.strip()[:100]
+    location = location.strip()[:100]
+
+    page = max(1, min(page, 20))
+    limit = max(1, min(limit, 200))
+
+    nationwide = miles == 0 or location.lower() in {
+        "", "us", "usa", "united states", "nationwide"
+    }
+
+    if nationwide:
+        location = ""
+
+    jobs = []
+    errors = []
+    adzuna_ok = False
+
+    queries = search_terms(
+        search,
+        career_level
+    )
+
+    # Search all available providers
+    with ThreadPoolExecutor(max_workers=4) as pool:
+
+        requests = []
+
+        for query in queries:
+
+            future = pool.submit(
+                get_adzuna_jobs,
+                query,
+                location,
+                page,
+                miles,
+                salary_min,
+                days,
+                job_type
+            )
+
+            requests.append(("Adzuna", future))
+
+        if (
+            nationwide
+            and page == 1
+            and salary_min == 0
+            and work_mode in {"all", "Remote"}
+        ):
+
+            requests.append((
+                "Remotive",
+                pool.submit(get_remotive_jobs, search)
+            ))
+
+            requests.append((
+                "Himalayas",
+                pool.submit(get_himalayas_jobs, search)
+            ))
+
+        for source, future in requests:
+
+            try:
+
+                results = future.result() or []
+
+                if source == "Adzuna":
+                    adzuna_ok = True
+
+                for item in results:
+
+                    job = dict(item)
+
+                    if source == "Himalayas":
+
+                        job["work_mode"] = "Remote"
+                        job["source_url"] = "https://himalayas.app"
+
+                    jobs.append(job)
+
+            except Exception as error:
+
+                logger.warning(
+                    "%s error: %s",
+                    source,
+                    type(error).__name__
+                )
+
+                if source == "Adzuna":
+                    errors.append("Adzuna is temporarily unavailable.")
+
+    jobs = remove_duplicates(jobs)
+
+    selected = []
+
+    for job in jobs:
+
+        job["industry"] = industry_for(job)
+        job["job_type"] = normalize_type(job)
+        job["graduate_priority"] = graduate_priority(job)
+
+        if not job.get("work_mode"):
+            job["work_mode"] = "Not specified"
+
+        if not matches_level(job, career_level):
+            continue
+
+        if not matches_type(job, job_type):
+            continue
+
+        if not matches_date(job, days):
+            continue
+
+        if (
+            work_mode != "all"
+            and job["work_mode"] != work_mode
+        ):
+            continue
+
+        selected.append(job)
+
+    if errors and not adzuna_ok and not selected:
+        raise HTTPException(
+            status_code=502,
+            detail=errors[0]
+        )
+
+    if order == "discovery":
+
+        selected = discovery_order(
+            selected,
+            graduate_first=career_level == "graduate"
+        )
+
+    else:
+
+        selected.sort(
+            key=lambda job: str(
+                job.get("published") or ""
+            ),
+            reverse=True
+        )
+
+    logger.info(
+        "Retrieved %s jobs, %s after filtering",
+        len(jobs),
+        len(selected)
+    )
+
+    return selected[:limit]
 
 
-# Existing TF-IDF skills matching
+# Match jobs using skills
 @app.get("/recommendations/live")
 def recommend_live_jobs(
     skills: str = "",
-    limit: int = 20
+    limit: int = 20,
+    location: str = "",
+    miles: int = 25,
+    salary_min: int = 0,
+    work_mode: str = "all",
+    days: int = 0,
+    job_type: str = "all"
 ):
+
     user_skills = [
         skill.strip()
         for skill in skills.split(",")
@@ -226,19 +572,29 @@ def recommend_live_jobs(
             detail="Please enter at least one skill"
         )
 
-    jobs = get_live_jobs(search="", limit=600)
+    jobs = get_live_jobs(
+        search="",
+        limit=200,
+        career_level="graduate",
+        location=location,
+        miles=miles,
+        salary_min=salary_min,
+        work_mode=work_mode,
+        days=days,
+        job_type=job_type
+    )
 
-    jobs_with_skills = [
+    jobs = [
         job for job in jobs
         if job.get("skills")
     ]
 
-    if not jobs_with_skills:
+    if not jobs:
         return []
 
-    ranked_jobs = match_jobs(
+    ranked = match_jobs(
         ", ".join(user_skills),
-        jobs_with_skills
+        jobs
     )
 
     user_skill_set = {
@@ -246,7 +602,8 @@ def recommend_live_jobs(
         for skill in user_skills
     }
 
-    for job in ranked_jobs:
+    for job in ranked:
+
         job["matched_skills"] = [
             skill for skill in job["skills"]
             if skill.casefold() in user_skill_set
@@ -257,20 +614,28 @@ def recommend_live_jobs(
             if skill.casefold() not in user_skill_set
         ]
 
-    return ranked_jobs[:max(1, min(limit, 30))]
+    return ranked[:max(1, min(limit, 30))]
 
 
-# New Search Agent endpoint
-
+# AI search agent
 @app.post("/api/agent/search")
 def search_agent(profile: AgentSearchRequest):
+
+    levels = {
+        "student": "all",
+        "early": "graduate",
+        "all": "all"
+    }
+
     jobs = get_live_jobs(
-        search="",
-        limit=600
+        search=profile.role,
+        limit=200,
+        career_level=levels.get(
+            profile.experience_level,
+            "graduate"
+        )
     )
 
-    # Give AI more candidates than the final
-    # number the user requested.
     wider_profile = profile.model_copy(
         update={
             "limit": min(
@@ -288,18 +653,23 @@ def search_agent(profile: AgentSearchRequest):
     ai_used = False
 
     try:
-        recommendations = enhance_agent_jobs(
-            recommendations,
-            profile
-        )
 
-        ai_used = bool(recommendations)
+        if recommendations:
+
+            recommendations = enhance_agent_jobs(
+                recommendations,
+                profile
+            )
+
+            ai_used = any(
+                job.get("ai_reviewed")
+                for job in recommendations
+            )
 
     except Exception as error:
-        # Preserve the working job matcher if
-        # the free AI service is unavailable.
-        print(
-            "AI Agent fallback:",
+
+        logger.warning(
+            "AI agent fallback: %s",
             type(error).__name__
         )
 
@@ -312,30 +682,12 @@ def search_agent(profile: AgentSearchRequest):
             "AI and TF-IDF combined ranking"
             if ai_used
             else "TF-IDF fallback ranking"
-        ),
-    }
-
-def search_agent(profile: AgentSearchRequest):
-    jobs = get_live_jobs(
-        search="",
-        limit=600
-    )
-
-    recommendations = recommend_agent_jobs(
-        jobs,
-        profile
-    )
-
-    return {
-        "message": "Search completed",
-        "jobs_considered": len(jobs),
-        "results": recommendations,
-        "method": "TF-IDF and rule-based ranking"
+        )
     }
 
 
-# Information required to save a job
 class LiveJobSave(BaseModel):
+
     id: str
     title: str
     company: str
@@ -344,16 +696,18 @@ class LiveJobSave(BaseModel):
     salary: str = ""
 
 
-# Save real job
 @app.post("/live/saved_jobs")
 def save_real_job(job: LiveJobSave):
+
+    host = str(job.url.host or "").lower()
+
     is_remotive = (
         job.id.startswith("remotive-")
         and job.url.scheme == "https"
-        and job.url.host in (
+        and host in {
             "remotive.com",
             "www.remotive.com"
-        )
+        }
     )
 
     is_himalayas = (
@@ -361,7 +715,20 @@ def save_real_job(job: LiveJobSave):
         and job.url.scheme == "https"
     )
 
-    if not (is_remotive or is_himalayas):
+    is_adzuna = (
+        job.id.startswith("adzuna-")
+        and job.url.scheme == "https"
+        and (
+            host == "adzuna.com"
+            or host.endswith(".adzuna.com")
+        )
+    )
+
+    if not (
+        is_remotive
+        or is_himalayas
+        or is_adzuna
+    ):
         raise HTTPException(
             status_code=400,
             detail="Unsupported job source"
@@ -381,18 +748,16 @@ def save_real_job(job: LiveJobSave):
     }
 
 
-# Get saved jobs
 @app.get("/live/saved_jobs")
 def get_real_saved_jobs():
+
     return database.get_live_saved_jobs()
 
 
-# Unsave job
 @app.delete("/live/saved_jobs/{job_id}")
 def unsave_real_job(job_id: str):
-    removed = database.remove_live_saved_job(
-        job_id
-    )
+
+    removed = database.remove_live_saved_job(job_id)
 
     if not removed:
         raise HTTPException(
@@ -405,12 +770,11 @@ def unsave_real_job(job_id: str):
     }
 
 
-# Record application
+# Application tracking
 @app.post("/live/applications/{job_id}")
 def add_real_application(job_id: str):
-    recorded = database.add_live_application(
-        job_id
-    )
+
+    recorded = database.add_live_application(job_id)
 
     if not recorded:
         raise HTTPException(
@@ -423,15 +787,15 @@ def add_real_application(job_id: str):
     }
 
 
-# Get application history
 @app.get("/live/applications")
 def get_real_applications():
+
     return database.get_live_applications()
 
 
-# Update application status
 @app.patch("/live/applications/{job_id}")
 def update_real_application(job_id: str, status: str):
+
     allowed = {
         "Applied",
         "Interviewing",
@@ -462,9 +826,9 @@ def update_real_application(job_id: str, status: str):
     }
 
 
-# Archive application
 @app.patch("/live/applications/{job_id}/archive")
 def archive_real_application(job_id: str):
+
     updated = database.set_live_application_archived(
         job_id,
         True
@@ -481,9 +845,9 @@ def archive_real_application(job_id: str):
     }
 
 
-# Restore application
 @app.patch("/live/applications/{job_id}/restore")
 def restore_real_application(job_id: str):
+
     updated = database.set_live_application_archived(
         job_id,
         False
