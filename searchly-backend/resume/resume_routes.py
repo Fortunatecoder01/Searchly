@@ -16,8 +16,8 @@ from fastapi import (
 from pypdf import PdfReader
 from docx import Document
 
-from resume_skills import analyze_resume_skills
-from job_requirements import extract_requirements
+from resume.resume_skills import analyze_resume_skills
+from jobs.job_requirements import extract_requirements
 
 
 router = APIRouter(

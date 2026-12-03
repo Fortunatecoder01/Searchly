@@ -1,7 +1,7 @@
 
 from pydantic import BaseModel
 
-from ai_service import run_ai
+from ai.ai_service import run_ai
 
 
 class ModelTest(BaseModel):
