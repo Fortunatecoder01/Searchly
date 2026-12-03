@@ -1,0 +1,32 @@
+{
+    auto_https off
+    admin off
+}
+
+:{$PORT:8080} {
+    root * /app/dist
+    encode gzip
+
+    @api path /api /api/*
+    handle @api {
+        reverse_proxy {$BACKEND_URL} {
+            header_up Host {upstream_hostport}
+        }
+    }
+
+    @legacy {
+        path /applications /applications/* /recommendations /recommendations/* /live /live/* /jobs /jobs/* /saved_jobs /saved_jobs/* /saved_searches /saved_searches/*
+        not header Sec-Fetch-Mode navigate
+    }
+
+    handle @legacy {
+        reverse_proxy {$BACKEND_URL} {
+            header_up Host {upstream_hostport}
+        }
+    }
+
+    handle {
+        try_files {path} /index.html
+        file_server
+    }
+}
