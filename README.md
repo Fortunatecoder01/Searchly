@@ -6,6 +6,31 @@
 **COSC 490 – Senior Project**  
 **Fall 2026**
 
+
+## Live Application
+
+**Website:** https://searchly-production-d2a5c4d0.up.railway.app
+
+Searchly is deployed on Railway and can be accessed
+through a web browser without installing any software.
+
+Users can create an account using a valid email address
+and receive a verification code through Brevo.
+
+The hosted application uses a React frontend, a Caddy
+reverse proxy and a FastAPI backend. API credentials
+are configured securely on the backend server.
+
+Users accessing the hosted application do not need
+their own API keys or GitHub Codespaces.
+
+The installation instructions below are intended
+for developers running Searchly locally.
+
+The hosted application is currently running on a
+Railway trial and is subject to hosting and API
+usage limits.
+
 ## 1. Abstract
 
 Searchly is a web application designed mainly for college students and recent graduates entering the workforce. The application can also be used by other job seekers looking for opportunities that match their education, skills and experience.
@@ -302,7 +327,7 @@ When using GitHub Codespaces, these values should be added through Codespaces se
 
 The Brevo sender email must be verified and authorized to send transactional emails.
 
-API credentials are not included in the public repository for security reasons. Users must supply their own credentials or obtain authorized test credentials from the project team.
+API credentials are not included in the public repository for security reasons. Developers running Searchly locally must supply their own credentials or obtain authorized test credentials from the project team.
 
 Authentication requires a configured email verification service. AI features require Groq credentials. Some job providers also require their own API credentials.
 
@@ -483,7 +508,7 @@ Public deployment also requires additional hosting, security configuration and c
 
 Potential future improvements include:
 
-- Public cloud deployment.
+- Long-term hosting and persistent database storage.
 - Additional job providers.
 - Improved job recommendation accuracy.
 - Browser-based application autofill.
