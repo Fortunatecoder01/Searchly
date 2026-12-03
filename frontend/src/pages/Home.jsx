@@ -1,62 +1,25 @@
-import { useState } from "react";
-import { useNavigate, Link } from "react-router-dom";
-import Button from "../components/ui/Button";
-import Input from "../components/ui/input";
-
-const quickSearches = ["Software", "Data", "Cybersecurity", "Cloud", "IT Support"];
-
-export default function Home() {
-  const navigate = useNavigate();
-  const [query, setQuery] = useState("");
-
-  function goToSearch(term) {
-    navigate(`/search?q=${encodeURIComponent(term.trim())}`);
-  }
-
-  return (
-    <section className="py-8 sm:py-16 max-w-3xl">
-      <h1 className="text-4xl sm:text-6xl font-extrabold tracking-tight leading-[1.05]">
-        Find the internship that fits your major.
-      </h1>
-      <p className="mt-5 text-lg text-muted max-w-xl">
-        Search entry-level roles, keep track of where you applied, and let the Searchly agent
-        surface new leads for you.
-      </p>
-
-      <form
-        onSubmit={e => {
-          e.preventDefault();
-          goToSearch(query);
-        }}
-        className="mt-10 flex flex-col sm:flex-row gap-3 rounded-2xl bg-white p-3 border border-line shadow-[0_8px_30px_-12px_rgba(20,33,61,0.25)]"
-      >
-        <label htmlFor="home-search" className="sr-only">Job title</label>
-        <Input
-          id="home-search"
-          value={query}
-          onChange={e => setQuery(e.target.value)}
-          placeholder="Try “Python”, “Data Analyst”, or “Cloud”"
-          className="border-transparent text-lg"
-        />
-        <Button type="submit" className="sm:px-8">Search jobs</Button>
-      </form>
-
-      <div className="mt-6 flex flex-wrap items-center gap-2 text-sm">
-        <span className="text-muted mr-1">Popular:</span>
-        {quickSearches.map(term => (
-          <button
-            key={term}
-            onClick={() => goToSearch(term)}
-            className="rounded-full border border-line bg-white px-3 py-1 font-medium hover:border-brand hover:text-brand transition-colors"
-          >
-            {term}
-          </button>
-        ))}
-      </div>
-
-      <p className="mt-12 text-sm text-muted">
-        Already applying? <Link to="/applications" className="text-brand font-semibold hover:underline">Open your applications</Link>
-      </p>
-    </section>
-  );
+import {useEffect,useState} from "react";
+import {Link,useNavigate} from "react-router-dom";
+import {CareerJobList,CareerPlan,CareerLoading,ResultNotes,useSavedCareerResume,useCareerPreferences} from "../components/agent/CareerAgent";
+import {requestCareer,jsonRequest,liveQuery,searchParamsFor} from "../services/careerExperience";
+const quickSearches=["Accounting","Human Resources","Research Assistant","Banking","Education","Operations","Software","Healthcare"];
+export default function Home(){
+  const navigate=useNavigate();const {entry,loading:resumeLoading,error:resumeError}=useSavedCareerResume();const {preferences,loading:prefsLoading,error:prefsError}=useCareerPreferences();
+  const [query,setQuery]=useState(""),[result,setResult]=useState(null),[error,setError]=useState(""),[loading,setLoading]=useState(true),[refresh,setRefresh]=useState(0),[stats,setStats]=useState(null);
+  const profile=entry?.analysis;const profileKey=entry?.savedAt||"none";const prefsKey=JSON.stringify(preferences);
+  useEffect(()=>{let active=true;Promise.all([jsonRequest("/live/saved_jobs"),jsonRequest("/live/applications")]).then(([saved,apps])=>{if(active)setStats({saved:saved.length,apps:apps.filter(a=>!a.archived).length,interviews:apps.filter(a=>!a.archived&&a.status==="Interviewing").length});}).catch(()=>{});return()=>{active=false;};},[]);
+  useEffect(()=>{if(resumeLoading||prefsLoading)return;const controller=new AbortController();let active=true;setLoading(true);setError("");setResult(null);
+    async function load(){try{const data=profile?await requestCareer({profile,message:"Discover suitable careers and jobs based on my saved profile.",preferences,limit:100,home:true,refresh:refresh>0},controller.signal):{results:await jsonRequest(`/jobs/live?${liveQuery("",preferences)}`,"GET",undefined,controller.signal),plan:null};if(active)setResult(data);}catch(e){if(active&&!controller.signal.aborted)setError(e.message);}finally{if(active)setLoading(false);}}
+    load();return()=>{active=false;controller.abort();};
+  },[resumeLoading,prefsLoading,profileKey,prefsKey,refresh]);
+  function search(term){navigate(`/search?${searchParamsFor(term.trim(),preferences)}`);}
+  const skills=(profile?.skills||profile?.all_skills||[]).map(s=>typeof s==="string"?s:s.name).filter(Boolean);
+  return <div className="space-y-7"><section className="sl-hero rounded-2xl p-5 sm:p-9"><p className="sl-kicker">Built for your next chapter</p><h1 className="text-4xl sm:text-5xl font-extrabold tracking-tight mt-3 leading-tight">Your degree. Your next opportunity.</h1><p className="mt-4 max-w-2xl sl-hero-muted">Discover career opportunities across any major. Find jobs, understand your qualifications, and prepare for your next application.</p><form className="mt-6 flex flex-col sm:flex-row gap-2" onSubmit={e=>{e.preventDefault();search(query);}}><input className="sl-input min-w-0 flex-1" type="search" aria-label="Search job titles" placeholder="Accountant, Teacher, Data Analyst…" value={query} onChange={e=>setQuery(e.target.value)}/><button className="sl-primary" disabled={prefsLoading}>Search jobs</button></form><div className="flex flex-wrap gap-2 mt-4">{quickSearches.map(s=><button type="button" className="sl-hero-chip" key={s} onClick={()=>search(s)}>{s}</button>)}</div></section>
+    {stats&&<div className="grid grid-cols-3 gap-2 sm:gap-4">{[["Saved jobs",stats.saved],["Applications",stats.apps],["Interviewing",stats.interviews]].map(([label,count])=><Link key={label} to="/applications" className="sl-panel p-3 sm:p-5"><p className="text-2xl font-bold">{count}</p><p className="sl-muted text-xs sm:text-sm">{label}</p></Link>)}</div>}
+    <section className="sl-panel p-4 sm:p-6"><h2 className="text-xl font-bold">Your career profile</h2>{profile?<><p className="font-semibold mt-2 break-all">{entry.filename}</p><p className="sl-muted mt-3 text-sm">{profile.profile_summary||profile.summary||"Your saved résumé is ready for career discovery."}</p><div className="flex flex-wrap gap-2 mt-3">{skills.slice(0,18).map((s,i)=><span className="sl-skill" key={i}>{s}</span>)}</div><p className="sl-muted text-xs mt-4">Your saved analysis is used for AI career matching. Remove the saved résumé to return to the general feed.</p></>:<p className="sl-muted mt-2">Upload a résumé to discover personalized career paths, qualifications and application tools.</p>}<Link className="sl-link block mt-4" to="/agent">{profile?"Manage résumé and career preferences":"Open AI Career Agent"} →</Link></section>
+    {(resumeError||prefsError)&&<p className="sl-error" role="alert">{resumeError||prefsError}</p>}
+    <section className="space-y-4"><div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="text-2xl font-bold">{profile?"Recommended for you":"Explore early-career jobs"}</h2><p className="sl-muted text-sm">{profile?"Based on your saved career profile":"Discover opportunities across industries"}</p></div><button className="sl-secondary" disabled={loading||resumeLoading||prefsLoading} onClick={()=>setRefresh(v=>v+1)}>Refresh recommendations</button></div>
+      {(loading||resumeLoading||prefsLoading)&&<CareerLoading/>}{error&&<div className="sl-panel p-4" role="alert"><p className="sl-error">{error}</p><p className="sl-muted text-sm mt-2">Your saved profile is unchanged. <Link className="sl-link" to="/search">Browse jobs separately</Link> or try refreshing.</p></div>}
+      {result&&<><ResultNotes result={result}/><CareerPlan plan={result.plan}/><CareerJobList jobs={(result.results||[]).slice(0,100)} profile={profile}/></>}
+    </section></div>;
 }

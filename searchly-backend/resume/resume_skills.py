@@ -1,5 +1,5 @@
 
-from skills import (
+from resume.skills import (
     extract_skills,
     skill_group,
     skill_evidence

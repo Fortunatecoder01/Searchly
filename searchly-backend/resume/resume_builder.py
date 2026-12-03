@@ -12,9 +12,9 @@ from fastapi.responses import StreamingResponse
 from openai import RateLimitError
 from pydantic import BaseModel, Field
 
-from ai_service import run_ai
-from resume_ai_routes import redact_contacts, supported_by_resume
-from resume_routes import MAX_FILE_SIZE, read_resume
+from ai.ai_service import run_ai
+from resume.resume_ai_routes import redact_contacts, supported_by_resume
+from resume.resume_routes import MAX_FILE_SIZE, read_resume
 
 router = APIRouter(prefix="/api/resume", tags=["Resume Builder"])
 logger = logging.getLogger(__name__)

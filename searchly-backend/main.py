@@ -1,3 +1,4 @@
+from ai.career_routes import router as career_router
 
 import json
 import logging
@@ -11,20 +12,20 @@ from urllib.request import Request, urlopen
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, HttpUrl
 
-import database
+import data.database as database
 
-from resume_routes import router as resume_router
-from resume_ai_routes import router as resume_ai_router
-from resume_builder import router as resume_builder_router
+from resume.resume_routes import router as resume_router
+from resume.resume_ai_routes import router as resume_ai_router
+from resume.resume_builder import router as resume_builder_router
 
-from skills import extract_skills
-from job_requirements import extract_requirements
-from jobmatcher import match_jobs
+from resume.skills import extract_skills
+from jobs.job_requirements import extract_requirements
+from jobs.jobmatcher import match_jobs
 
-from himalayas_jobs import get_himalayas_jobs
-from adzuna_jobs import get_adzuna_jobs
+from jobs.himalayas import get_himalayas_jobs
+from jobs.adzuna import get_adzuna_jobs
 
-from early_career import (
+from jobs.early_career import (
     classify_job,
     industry_for,
     matches_level,
@@ -32,19 +33,26 @@ from early_career import (
     graduate_priority
 )
 
-from agent_search import (
+from ai.agent_search import (
     AgentSearchRequest,
     recommend_agent_jobs
 )
 
-from agent_ai import enhance_agent_jobs
+from ai.agent_ai import enhance_agent_jobs
 
 
 app = FastAPI(title="Searchly API")
 
+from auth.routes import router as auth_router, AuthMiddleware
+app.include_router(auth_router)
+app.add_middleware(AuthMiddleware)
+
 app.include_router(resume_router)
 app.include_router(resume_ai_router)
 app.include_router(resume_builder_router)
+app.include_router(career_router)
+from ai.career_upgrade import router as career_upgrade_router
+app.include_router(career_upgrade_router)
 
 database.create_database()
 
@@ -348,7 +356,10 @@ def get_live_jobs(
     salary_min: int = 0,
     work_mode: str = "all",
     days: int = 0,
-    job_type: str = "all"
+    job_type: str = "all",
+    allow_unknown: bool = True,
+    allow_serp: bool = True,
+    include_remote: bool = False
 ):
 
     levels = {
@@ -409,142 +420,24 @@ def get_live_jobs(
     if nationwide:
         location = ""
 
-    jobs = []
-    errors = []
-    adzuna_ok = False
+    from jobs.search import search_jobs
 
-    queries = search_terms(
-        search,
-        career_level
+    return search_jobs(
+        search=search,
+        limit=limit,
+        career_level=career_level,
+        order=order,
+        location=location,
+        page=page,
+        miles=miles,
+        salary_min=salary_min,
+        work_mode=work_mode,
+        days=days,
+        job_type=job_type,
+        allow_unknown=allow_unknown and (bool(search) or work_mode == "Remote"),
+        allow_serp=allow_serp,
+        include_remote=include_remote
     )
-
-    # Search all available providers
-    with ThreadPoolExecutor(max_workers=4) as pool:
-
-        requests = []
-
-        for query in queries:
-
-            future = pool.submit(
-                get_adzuna_jobs,
-                query,
-                location,
-                page,
-                miles,
-                salary_min,
-                days,
-                job_type
-            )
-
-            requests.append(("Adzuna", future))
-
-        if (
-            nationwide
-            and page == 1
-            and salary_min == 0
-            and work_mode in {"all", "Remote"}
-        ):
-
-            requests.append((
-                "Remotive",
-                pool.submit(get_remotive_jobs, search)
-            ))
-
-            requests.append((
-                "Himalayas",
-                pool.submit(get_himalayas_jobs, search)
-            ))
-
-        for source, future in requests:
-
-            try:
-
-                results = future.result() or []
-
-                if source == "Adzuna":
-                    adzuna_ok = True
-
-                for item in results:
-
-                    job = dict(item)
-
-                    if source == "Himalayas":
-
-                        job["work_mode"] = "Remote"
-                        job["source_url"] = "https://himalayas.app"
-
-                    jobs.append(job)
-
-            except Exception as error:
-
-                logger.warning(
-                    "%s error: %s",
-                    source,
-                    type(error).__name__
-                )
-
-                if source == "Adzuna":
-                    errors.append("Adzuna is temporarily unavailable.")
-
-    jobs = remove_duplicates(jobs)
-
-    selected = []
-
-    for job in jobs:
-
-        job["industry"] = industry_for(job)
-        job["job_type"] = normalize_type(job)
-        job["graduate_priority"] = graduate_priority(job)
-
-        if not job.get("work_mode"):
-            job["work_mode"] = "Not specified"
-
-        if not matches_level(job, career_level):
-            continue
-
-        if not matches_type(job, job_type):
-            continue
-
-        if not matches_date(job, days):
-            continue
-
-        if (
-            work_mode != "all"
-            and job["work_mode"] != work_mode
-        ):
-            continue
-
-        selected.append(job)
-
-    if errors and not adzuna_ok and not selected:
-        raise HTTPException(
-            status_code=502,
-            detail=errors[0]
-        )
-
-    if order == "discovery":
-
-        selected = discovery_order(
-            selected,
-            graduate_first=career_level == "graduate"
-        )
-
-    else:
-
-        selected.sort(
-            key=lambda job: str(
-                job.get("published") or ""
-            ),
-            reverse=True
-        )
-
-    logger.info(
-        "Retrieved %s jobs, %s after filtering",
-        len(jobs),
-        len(selected)
-    )
-
-    return selected[:limit]
 
 
 # Match jobs using skills
@@ -724,10 +617,36 @@ def save_real_job(job: LiveJobSave):
         )
     )
 
+    is_jooble = (
+        job.id.startswith("jooble-")
+        and job.url.scheme == "https"
+        and (
+            host == "jooble.org"
+            or host.endswith(".jooble.org")
+        )
+    )
+
+    is_usajobs = (
+        job.id.startswith("usajobs-")
+        and job.url.scheme == "https"
+        and (
+            host == "usajobs.gov"
+            or host.endswith(".usajobs.gov")
+        )
+    )
+
+    is_serp = (
+        job.id.startswith("serpapi-")
+        and job.url.scheme == "https"
+    )
+
     if not (
         is_remotive
         or is_himalayas
         or is_adzuna
+        or is_jooble
+        or is_usajobs
+        or is_serp
     ):
         raise HTTPException(
             status_code=400,

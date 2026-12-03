@@ -5,7 +5,7 @@ import re
 from collections import defaultdict, deque
 from html import unescape
 
-from job_requirements import BLOCK_TAGS, TAG
+from jobs.job_requirements import BLOCK_TAGS, TAG
 
 
 YEARS = re.compile(
@@ -308,21 +308,45 @@ def graduate_priority(job):
 
     education = str(job.get("education") or "")
 
-    if re.search(
-        r"\b(graduate trainee|graduate program|graduate scheme|new graduate|recent graduate|graduate engineer)\b",
-        title,
+    combined = f"{title} {description}"
+
+    trade = re.search(
+        r"\b(cdl|truck driving school|trucking school|"
+        r"trade school|vocational school)\b",
+        combined,
         re.I
+    )
+
+    degree = re.search(
+        r"\b(bachelor(?:'s)?|baccalaureate|"
+        r"college degree|university degree|"
+        r"undergraduate degree|bachelor of)\b",
+        education + " " + description,
+        re.I
+    )
+
+    if trade and not degree:
+        return 0
+
+    if degree and not NO_DEGREE.search(
+        education + " " + description
     ):
         return 3
 
-    if DEGREE.search(education) and not NO_DEGREE.search(education):
-        return 3
-
-    if DEGREE.search(description) and not NO_DEGREE.search(description):
+    if re.search(
+        r"\b(college graduates?|university graduates?|"
+        r"graduate trainee|graduate program|"
+        r"graduate scheme|new grad(?:uate)?|"
+        r"graduate engineer)\b",
+        title,
+        re.I
+    ):
         return 2
 
     if re.search(
-        r"\b(accountant|analyst|engineer|developer|research assistant|coordinator|teacher|paralegal|specialist|consultant|management trainee)\b",
+        r"\b(accountant|analyst|engineer|developer|"
+        r"research assistant|coordinator|teacher|"
+        r"paralegal|specialist|consultant)\b",
         title,
         re.I
     ):
@@ -398,3 +422,36 @@ def discovery_order(jobs, rng=None, graduate_first=False):
         queues = [queue for queue in queues if queue]
 
     return results
+
+
+# Searchly 6.5-8 classification extension
+_base_classify_job = classify_job
+_base_graduate_priority = graduate_priority
+_college_grads = re.compile(
+    r"\b(?:recent\s+)?(?:college|university) graduates?\s+(?:are\s+)?(?:welcome|encouraged|eligible)\b"
+    r"|\b(?:recent|new)\s+(?:college|university)\s+graduates?\b"
+    r"|\bgraduate (?:accountant|engineer|analyst|developer|trainee)\b", re.I
+)
+_trade_grads = re.compile(r"\b(?:cdl|truck driving school|trucking school|trade school|vocational school)\b", re.I)
+_management_title = re.compile(r"\b(?:general manager|managing director|division director|chief\s+\w+\s+officer|vice president|executive director|supervisory accountant)\b|^remote\s+gm\b|^gm\b", re.I)
+
+
+def classify_job(title, description, seniority=None, job_type=""):
+    result = _base_classify_job(title, description, seniority=seniority, job_type=job_type)
+    title = str(title or "")
+    body = str(description or "")
+    if _management_title.search(title) and result.get("career_level") != "internship":
+        result.update(career_level="experienced", career_reason="Management or executive title")
+    elif result.get("career_level") == "unknown" and not _trade_grads.search(title+" "+body):
+        if _college_grads.search(title+" "+body) and all(result.get(k) is None or result[k] <= 2 for k in ("required_experience_years", "unclear_experience_years")):
+            result.update(career_level="early", career_reason="College graduates explicitly targeted")
+    return result
+
+
+def graduate_priority(job):
+    if job.get("career_level") == "experienced":
+        return 0
+    text = str(job.get("title") or "")+" "+str(job.get("description") or job.get("description_preview") or "")
+    if _college_grads.search(text) and not _trade_grads.search(text):
+        return max(3, _base_graduate_priority(job))
+    return _base_graduate_priority(job)

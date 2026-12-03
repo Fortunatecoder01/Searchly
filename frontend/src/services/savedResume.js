@@ -1,65 +1,112 @@
-// Temporary single-browser storage until Searchly has user accounts.
-// No file is sent to the Searchly backend simply by saving it here.
-// The current browser origin controls access to this data.
 
-const DATABASE = "searchly_development_resume_v1";
-const STORE = "resume";
-const KEY = "current";
-const MAX_SIZE = 5 * 1024 * 1024;
+async function readResponse(response) {
+  const data = await response.json().catch(() => ({}));
 
-function database() {
-  return new Promise((resolve, reject) => {
-    if (!('indexedDB' in window)) {
-      reject(new Error("This browser doesn't support saved resumes."));
-      return;
-    }
-    const request = window.indexedDB.open(DATABASE, 1);
-    request.onupgradeneeded = () => {
-      const db = request.result;
-      if (!db.objectStoreNames.contains(STORE)) {
-        db.createObjectStore(STORE);
-      }
-    };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
-    request.onblocked = () => reject(new Error("Resume storage is busy. Close other tabs and retry."));
-  });
-}
-
-async function perform(mode, action) {
-  const db = await database();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE, mode);
-    let result;
-    const request = action(tx.objectStore(STORE));
-    request.onsuccess = () => { result = request.result; };
-    request.onerror = () => reject(request.error);
-    tx.oncomplete = () => { db.close(); resolve(result); };
-    tx.onerror = () => { db.close(); reject(tx.error || new Error("Resume storage failed.")); };
-    tx.onabort = () => { db.close(); reject(tx.error || new Error("Resume storage cancelled.")); };
-  });
-}
-
-export async function loadSavedResume() {
-  return (await perform("readonly", store => store.get(KEY))) || null;
-}
-
-export async function saveSavedResume(file, analysis = null) {
-  if (!file || file.size > MAX_SIZE || !/\.(pdf|docx)$/i.test(file.name)) {
-    throw new Error("Choose a PDF or DOCX resume under 5 MB.");
+  if (!response.ok) {
+    throw new Error(
+      typeof data.detail === "string"
+        ? data.detail
+        : "Unable to access your saved resume."
+    );
   }
+
+  return data;
+}
+
+export async function saveSavedResume(file, analysis) {
+  const form = new FormData();
+
+  form.append("resume", file);
+  form.append("analysis", JSON.stringify(analysis));
+
+  const response = await fetch("/api/account/resume", {
+    method: "PUT",
+    body: form,
+    credentials: "same-origin",
+    headers: {
+      "X-Searchly-Request": "1",
+    },
+  });
+
+  const data = await readResponse(response);
+
   const entry = {
     file,
-    filename: file.name,
-    savedAt: new Date().toISOString(),
-    analysis: analysis && analysis.skills ? analysis : null,
+    filename: data.filename,
+    analysis,
+    savedAt: Number(data.savedAt),
   };
-  await perform("readwrite", store => store.put(entry, KEY));
-  window.dispatchEvent(new Event("searchly:resume-changed"));
+
+  window.dispatchEvent(
+    new Event("searchly:resume-changed")
+  );
+
   return entry;
 }
 
+export async function loadSavedResume() {
+  const response = await fetch("/api/account/resume", {
+    credentials: "same-origin",
+    cache: "no-store",
+  });
+
+  const data = await readResponse(response);
+
+  if (!data.resume) {
+    return null;
+  }
+
+  const saved = data.resume;
+
+  const decoded = atob(saved.content);
+
+  const bytes = Uint8Array.from(
+    decoded,
+    (character) => character.charCodeAt(0)
+  );
+
+  const file = new File(
+    [bytes],
+    saved.filename,
+    {
+      type: saved.mime_type,
+      lastModified: Number(saved.savedAt),
+    }
+  );
+
+  return {
+    file,
+    filename: saved.filename,
+    analysis: saved.analysis,
+    savedAt: Number(saved.savedAt),
+  };
+}
+
 export async function removeSavedResume() {
-  await perform("readwrite", store => store.delete(KEY));
-  window.dispatchEvent(new Event("searchly:resume-changed"));
+  const response = await fetch("/api/account/resume", {
+    method: "DELETE",
+    credentials: "same-origin",
+    headers: {
+      "X-Searchly-Request": "1",
+    },
+  });
+
+  await readResponse(response);
+
+  // searchly-career-cache-cleanup
+  // Do not let a cache error undo or hide a successful resume deletion.
+  try {
+    await fetch("/api/career/cache", {
+      method: "DELETE",
+      credentials: "same-origin",
+      headers: {"X-Searchly-Request": "1"},
+    });
+  } catch {
+    // The cached entry cannot be reused without the original profile.
+  }
+
+
+  window.dispatchEvent(
+    new Event("searchly:resume-changed")
+  );
 }

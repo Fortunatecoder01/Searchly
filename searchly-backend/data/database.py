@@ -1,12 +1,23 @@
+from contextvars import ContextVar
 
 import sqlite3
 from pathlib import Path
 
-DB_PATH = Path(__file__).resolve().parent / "searchly.db"
+DB_PATH = Path(__file__).resolve().parent.parent / "searchly.db"
+
+account_database = ContextVar(
+    "searchly_account_database",
+    default=None
+)
+
+
+def current_db_path():
+    return account_database.get() or DB_PATH
+
 
 
 def create_database():
-    with sqlite3.connect(DB_PATH) as connection:
+    with sqlite3.connect(current_db_path()) as connection:
         connection.execute("""
             CREATE TABLE IF NOT EXISTS saved_jobs (
                 job_id INTEGER PRIMARY KEY,
@@ -37,7 +48,7 @@ def create_database():
 
 
 def save_job(job_id):
-    with sqlite3.connect(DB_PATH) as connection:
+    with sqlite3.connect(current_db_path()) as connection:
         connection.execute(
             "INSERT OR IGNORE INTO saved_jobs (job_id) VALUES (?)",
             (job_id,)
@@ -45,7 +56,7 @@ def save_job(job_id):
 
 
 def get_saved_job_ids():
-    with sqlite3.connect(DB_PATH) as connection:
+    with sqlite3.connect(current_db_path()) as connection:
         rows = connection.execute(
             "SELECT job_id FROM saved_jobs"
         ).fetchall()
@@ -54,7 +65,7 @@ def get_saved_job_ids():
 
 
 def remove_saved_job(job_id):
-    with sqlite3.connect(DB_PATH) as connection:
+    with sqlite3.connect(current_db_path()) as connection:
         cursor = connection.execute(
             "DELETE FROM saved_jobs WHERE job_id = ?",
             (job_id,)
@@ -63,7 +74,7 @@ def remove_saved_job(job_id):
 
 
 def add_application(job_id):
-    with sqlite3.connect(DB_PATH) as connection:
+    with sqlite3.connect(current_db_path()) as connection:
         connection.execute(
             "INSERT INTO applications (job_id) VALUES (?) "
             "ON CONFLICT(job_id) DO UPDATE SET archived = 0",
@@ -72,7 +83,7 @@ def add_application(job_id):
 
 
 def get_applications():
-    with sqlite3.connect(DB_PATH) as connection:
+    with sqlite3.connect(current_db_path()) as connection:
         rows = connection.execute(
             "SELECT job_id, status, applied_at, archived "
             "FROM applications"
@@ -90,7 +101,7 @@ def get_applications():
 
 
 def update_application_status(job_id, status):
-    with sqlite3.connect(DB_PATH) as connection:
+    with sqlite3.connect(current_db_path()) as connection:
         cursor = connection.execute(
             "UPDATE applications SET status = ? WHERE job_id = ?",
             (status, job_id)
@@ -99,7 +110,7 @@ def update_application_status(job_id, status):
 
 
 def archive_application(job_id):
-    with sqlite3.connect(DB_PATH) as connection:
+    with sqlite3.connect(current_db_path()) as connection:
         cursor = connection.execute(
             "UPDATE applications SET archived = 1 WHERE job_id = ?",
             (job_id,)
@@ -108,7 +119,7 @@ def archive_application(job_id):
 
 
 def restore_application(job_id):
-    with sqlite3.connect(DB_PATH) as connection:
+    with sqlite3.connect(current_db_path()) as connection:
         cursor = connection.execute(
             "UPDATE applications SET archived = 0 WHERE job_id = ?",
             (job_id,)
@@ -116,7 +127,7 @@ def restore_application(job_id):
         return cursor.rowcount > 0
 
 def create_live_saved_jobs_table():
-    with sqlite3.connect(DB_PATH) as connection:
+    with sqlite3.connect(current_db_path()) as connection:
         connection.execute("""
             CREATE TABLE IF NOT EXISTS live_saved_jobs (
                 job_id TEXT PRIMARY KEY,
@@ -133,7 +144,7 @@ def create_live_saved_jobs_table():
 def save_live_job(job):
     create_live_saved_jobs_table()
 
-    with sqlite3.connect(DB_PATH) as connection:
+    with sqlite3.connect(current_db_path()) as connection:
         connection.execute("""
             INSERT OR IGNORE INTO live_saved_jobs
             (job_id, title, company, location, url, salary)
@@ -151,7 +162,7 @@ def save_live_job(job):
 def get_live_saved_jobs():
     create_live_saved_jobs_table()
 
-    with sqlite3.connect(DB_PATH) as connection:
+    with sqlite3.connect(current_db_path()) as connection:
         connection.row_factory = sqlite3.Row
 
         rows = connection.execute(
@@ -166,7 +177,7 @@ def get_live_saved_jobs():
 def create_live_applications_table():
     create_live_saved_jobs_table()
 
-    with sqlite3.connect(DB_PATH) as connection:
+    with sqlite3.connect(current_db_path()) as connection:
         connection.execute("""
             CREATE TABLE IF NOT EXISTS live_applications (
                 job_id TEXT PRIMARY KEY,
@@ -185,7 +196,7 @@ def create_live_applications_table():
 def remove_live_saved_job(job_id):
     create_live_saved_jobs_table()
 
-    with sqlite3.connect(DB_PATH) as connection:
+    with sqlite3.connect(current_db_path()) as connection:
         cursor = connection.execute(
             "DELETE FROM live_saved_jobs WHERE job_id = ?",
             (job_id,)
@@ -196,7 +207,7 @@ def remove_live_saved_job(job_id):
 def add_live_application(job_id):
     create_live_applications_table()
 
-    with sqlite3.connect(DB_PATH) as connection:
+    with sqlite3.connect(current_db_path()) as connection:
         saved = connection.execute("""
             SELECT job_id, title, company, location, url, salary
             FROM live_saved_jobs
@@ -220,7 +231,7 @@ def add_live_application(job_id):
 def get_live_applications():
     create_live_applications_table()
 
-    with sqlite3.connect(DB_PATH) as connection:
+    with sqlite3.connect(current_db_path()) as connection:
         connection.row_factory = sqlite3.Row
 
         rows = connection.execute(
@@ -241,7 +252,7 @@ def get_live_applications():
 def update_live_application_status(job_id, status):
     create_live_applications_table()
 
-    with sqlite3.connect(DB_PATH) as connection:
+    with sqlite3.connect(current_db_path()) as connection:
         cursor = connection.execute(
             "UPDATE live_applications "
             "SET status = ? WHERE job_id = ?",
@@ -253,7 +264,7 @@ def update_live_application_status(job_id, status):
 def set_live_application_archived(job_id, archived):
     create_live_applications_table()
 
-    with sqlite3.connect(DB_PATH) as connection:
+    with sqlite3.connect(current_db_path()) as connection:
         cursor = connection.execute(
             "UPDATE live_applications "
             "SET archived = ? WHERE job_id = ?",
